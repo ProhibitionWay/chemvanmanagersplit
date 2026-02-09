@@ -2,15 +2,23 @@ import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 import '../models.dart';
 
+enum LogKind { chemical, ppu, pid }
+
 class LogsScreen extends StatefulWidget {
   const LogsScreen({
     super.key,
     required this.initialLogs,
     required this.onCreateFromSnapshot,
+    this.onCreatePpuLog,
+    this.onCreatePidLog,
   });
 
   final List<LogEntry> initialLogs;
-  final LogEntry Function() onCreateFromSnapshot;
+
+  // CHANGED: async so we can read SharedPreferences for PPU/PID when needed
+  final Future<LogEntry> Function() onCreateFromSnapshot;
+  final Future<LogEntry> Function()? onCreatePpuLog;
+  final Future<LogEntry> Function()? onCreatePidLog;
 
   @override
   State<LogsScreen> createState() => _LogsScreenState();
@@ -31,8 +39,69 @@ class _LogsScreenState extends State<LogsScreen> {
         .toList();
   }
 
-  void _create() {
-    final entry = widget.onCreateFromSnapshot();
+  // CHANGED: now async + shows dialog + awaits correct snapshot creator
+  Future<void> _create() async {
+    final choice = await showDialog<LogKind>(
+      context: context,
+      builder: (ctx) {
+        final disabledColor = Theme.of(ctx).disabledColor;
+
+        Widget option({
+          required String label,
+          required LogKind kind,
+          required bool enabled,
+        }) {
+          return SimpleDialogOption(
+            onPressed: enabled ? () => Navigator.of(ctx).pop(kind) : null,
+            child: Text(
+              label,
+              style: TextStyle(color: enabled ? null : disabledColor),
+            ),
+          );
+        }
+
+        return SimpleDialog(
+          title: const Text('Create log'),
+          children: [
+            option(
+              label: 'Chemical totals',
+              kind: LogKind.chemical,
+              enabled: true,
+            ),
+            option(
+              label: 'PPU calibration',
+              kind: LogKind.ppu,
+              enabled: widget.onCreatePpuLog != null,
+            ),
+            option(
+              label: 'PID calibration',
+              kind: LogKind.pid,
+              enabled: widget.onCreatePidLog != null,
+            ),
+          ],
+        );
+      },
+    );
+
+    if (!mounted) return;
+    if (choice == null) return;
+
+    late final LogEntry entry;
+    switch (choice) {
+      case LogKind.chemical:
+        entry = await widget.onCreateFromSnapshot();
+        break;
+      case LogKind.ppu:
+        if (widget.onCreatePpuLog == null) return;
+        entry = await widget.onCreatePpuLog!();
+        break;
+      case LogKind.pid:
+        if (widget.onCreatePidLog == null) return;
+        entry = await widget.onCreatePidLog!();
+        break;
+    }
+
+    if (!mounted) return;
     setState(() => _logs.insert(0, entry));
   }
 
@@ -83,8 +152,14 @@ class _LogsScreenState extends State<LogsScreen> {
         title: Text('Delete $count log${count == 1 ? '' : 's'}?'),
         content: const Text('This action cannot be undone.'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Delete')),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
         ],
       ),
     );
@@ -166,7 +241,9 @@ class _LogsScreenState extends State<LogsScreen> {
               ),
             ] else ...[
               IconButton(
-                tooltip: _selectedIds.length == _logs.length ? 'Clear selection' : 'Select all',
+                tooltip: _selectedIds.length == _logs.length
+                    ? 'Clear selection'
+                    : 'Select all',
                 onPressed: _selectAll,
                 icon: const Icon(Icons.select_all),
               ),
@@ -192,17 +269,24 @@ class _LogsScreenState extends State<LogsScreen> {
                 itemBuilder: (_, i) {
                   final e = _logs[i];
                   final isSelected = _selectedIds.contains(e.id);
-                  final preview = e.body.split('\n').firstWhere((_) => true, orElse: () => '');
+                  final preview = e.body
+                      .split('\n')
+                      .firstWhere((_) => true, orElse: () => '');
 
                   return Card(
                     color: isSelected
-                        ? Theme.of(context).colorScheme.primary.withOpacity(0.10)
+                        ? Theme.of(
+                            context,
+                          ).colorScheme.primary.withOpacity(0.10)
                         : null,
                     child: ListTile(
                       title: Text(
                         e.timestamp,
                         style: isSelected
-                            ? TextStyle(color: Theme.of(context).colorScheme.primary, fontWeight: FontWeight.w600)
+                            ? TextStyle(
+                                color: Theme.of(context).colorScheme.primary,
+                                fontWeight: FontWeight.w600,
+                              )
                             : null,
                       ),
                       subtitle: Text(
@@ -210,7 +294,9 @@ class _LogsScreenState extends State<LogsScreen> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: isSelected
-                            ? TextStyle(color: Theme.of(context).colorScheme.primary)
+                            ? TextStyle(
+                                color: Theme.of(context).colorScheme.primary,
+                              )
                             : null,
                       ),
                       onTap: () {
@@ -241,6 +327,7 @@ class _LogsScreenState extends State<LogsScreen> {
   }
 }
 
+// --- LogEditScreen unchanged below ---
 class LogEditScreen extends StatefulWidget {
   const LogEditScreen({super.key, required this.entry});
   final LogEntry entry;
@@ -292,7 +379,9 @@ class _LogEditScreenState extends State<LogEditScreen> {
           children: [
             TextField(
               controller: _ts,
-              decoration: const InputDecoration(labelText: 'Date/Timestamp (ISO)'),
+              decoration: const InputDecoration(
+                labelText: 'Date/Timestamp (ISO)',
+              ),
             ),
             const SizedBox(height: 12),
             Expanded(

@@ -404,6 +404,165 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     return buf.toString().trimRight();
   }
 
+  // --- PPU/PID snapshot builders (read persisted screen state) ---
+
+  Future<String> _buildPpuLogBodySnapshot() async {
+    final sp = await SharedPreferences.getInstance();
+    final raw = sp.getString(Prefs.ppuAdvisorJson);
+
+    final buf = StringBuffer();
+    buf.writeln('PPU Calibration Snapshot');
+    buf.writeln('Date/Timestamp: ${DateTime.now().toIso8601String()}');
+    buf.writeln('');
+
+    if (raw == null || raw.isEmpty) {
+      buf.writeln('No PPU calibration data saved yet.');
+      return buf.toString().trimRight();
+    }
+
+    try {
+      final decoded = convert.jsonDecode(raw);
+      if (decoded is! Map) {
+        buf.writeln('PPU data present but not in expected format.');
+        return buf.toString().trimRight();
+      }
+
+      final pumps = decoded['pumps'];
+      if (pumps is! Map) {
+        buf.writeln('No per-pump PPU data found.');
+        return buf.toString().trimRight();
+      }
+
+      bool any = false;
+
+      for (final entry in pumps.entries) {
+        final pump = entry.key.toString();
+        final v = entry.value;
+        if (v is! Map) continue;
+
+        final m = v.map(
+          (k, vv) => MapEntry(k.toString(), (vv ?? '').toString()),
+        );
+
+        final ppu = (m['ppu'] ?? '').trim();
+        final vol = (m['volL'] ?? '').trim();
+        final rate = (m['rateLpm'] ?? '').trim();
+        final t = (m['tMeasSec'] ?? '').trim();
+        final resultText = (m['resultText'] ?? '').trim();
+        final warnText = (m['warnText'] ?? '').trim();
+
+        final hasAny =
+            ppu.isNotEmpty ||
+            vol.isNotEmpty ||
+            rate.isNotEmpty ||
+            t.isNotEmpty ||
+            resultText.isNotEmpty ||
+            warnText.isNotEmpty;
+
+        if (!hasAny) continue;
+
+        any = true;
+        buf.writeln('--- Pump $pump ---');
+        if (ppu.isNotEmpty) buf.writeln('Current PPU: $ppu');
+        if (vol.isNotEmpty) buf.writeln('Test Volume (L): $vol');
+        if (rate.isNotEmpty) buf.writeln('Set Rate (L/min): $rate');
+        if (t.isNotEmpty) buf.writeln('Measured Time (s): $t');
+
+        if (resultText.isNotEmpty) {
+          buf.writeln('');
+          buf.writeln(resultText);
+        }
+        if (warnText.isNotEmpty) {
+          buf.writeln('');
+          buf.writeln('WARNING: $warnText');
+        }
+        buf.writeln('');
+      }
+
+      if (!any) {
+        buf.writeln('No PPU calibration values have been entered yet.');
+      }
+
+      return buf.toString().trimRight();
+    } catch (_) {
+      buf.writeln('Failed to parse PPU calibration data.');
+      return buf.toString().trimRight();
+    }
+  }
+
+  Future<String> _buildPidLogBodySnapshot() async {
+    final sp = await SharedPreferences.getInstance();
+    final raw = sp.getString('pid_tuning_v1');
+
+    final buf = StringBuffer();
+    buf.writeln('PID Calibration Snapshot');
+    buf.writeln('Date/Timestamp: ${DateTime.now().toIso8601String()}');
+    buf.writeln('');
+
+    if (raw == null || raw.isEmpty) {
+      buf.writeln('No PID calibration data saved yet.');
+      return buf.toString().trimRight();
+    }
+
+    try {
+      final decoded = convert.jsonDecode(raw);
+      if (decoded is! Map) {
+        buf.writeln('PID data present but not in expected format.');
+        return buf.toString().trimRight();
+      }
+
+      bool any = false;
+
+      for (int i = 1; i <= 8; i++) {
+        final key = 'p$i';
+        final v = decoded[key];
+        if (v is! Map) continue;
+
+        final m = v.map(
+          (kk, vv) => MapEntry(kk.toString(), (vv ?? '').toString()),
+        );
+
+        final dead = (m['dead'] ?? '').trim();
+        final rate = (m['rate'] ?? '').trim();
+        final out = (m['out'] ?? '').trim();
+        final span = (m['span'] ?? '').trim();
+        final pg = (m['pg'] ?? '').trim();
+        final ig = (m['ig'] ?? '').trim();
+
+        final hasAny =
+            dead.isNotEmpty ||
+            rate.isNotEmpty ||
+            out.isNotEmpty ||
+            span.isNotEmpty ||
+            pg.isNotEmpty ||
+            ig.isNotEmpty;
+
+        if (!hasAny) continue;
+
+        any = true;
+        buf.writeln('--- Pump $i ---');
+        if (dead.isNotEmpty) buf.writeln('Dead Band: $dead');
+        if (rate.isNotEmpty) buf.writeln('Max Rate (INPUT): $rate');
+        if (out.isNotEmpty) buf.writeln('Max Output (INTGRT): $out');
+        if (span.isNotEmpty) buf.writeln('SPAN: $span');
+        if (pg.isNotEmpty) buf.writeln('P_GAIN: $pg');
+        if (ig.isNotEmpty) buf.writeln('I_GAIN: $ig');
+        buf.writeln('');
+      }
+
+      if (!any) {
+        buf.writeln('No PID calibration values have been entered yet.');
+      }
+
+      return buf.toString().trimRight();
+    } catch (_) {
+      buf.writeln('Failed to parse PID calibration data.');
+      return buf.toString().trimRight();
+    }
+  }
+
+  // --- end snapshot builders ---
+
   Future<void> _openConfigDirect() async {
     final result = await Navigator.of(context).push<List<ChemCfg>>(
       MaterialPageRoute(builder: (_) => ConfigScreen(initialConfig: _config)),
@@ -590,8 +749,26 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       MaterialPageRoute(
         builder: (_) => LogsScreen(
           initialLogs: _logs,
-          onCreateFromSnapshot: () {
+
+          // ✅ your chemical snapshot: unchanged logic, just wrapped as Future
+          onCreateFromSnapshot: () async {
             final body = _buildLogBodySnapshot();
+            final id = DateTime.now().microsecondsSinceEpoch.toString();
+            final ts = DateTime.now().toIso8601String();
+            return LogEntry(id: id, timestamp: ts, body: body);
+          },
+
+          // ✅ PPU snapshot uses persisted PPU Advisor state
+          onCreatePpuLog: () async {
+            final body = await _buildPpuLogBodySnapshot();
+            final id = DateTime.now().microsecondsSinceEpoch.toString();
+            final ts = DateTime.now().toIso8601String();
+            return LogEntry(id: id, timestamp: ts, body: body);
+          },
+
+          // ✅ PID snapshot uses persisted PID Tuning state
+          onCreatePidLog: () async {
+            final body = await _buildPidLogBodySnapshot();
             final id = DateTime.now().microsecondsSinceEpoch.toString();
             final ts = DateTime.now().toIso8601String();
             return LogEntry(id: id, timestamp: ts, body: body);
@@ -599,6 +776,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         ),
       ),
     );
+
     if (result != null) {
       _logs = result;
       await _saveLogs();
