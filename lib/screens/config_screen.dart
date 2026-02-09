@@ -39,9 +39,7 @@ class _ConfigScreenState extends State<ConfigScreen> {
     if (name == null) return;
     if (_cfg.any((c) => c.name == name)) return;
     setState(() {
-      _cfg.add(
-        ChemCfg(name: name, toteCount: name == 'FR' ? 4 : 1)..normalize(),
-      );
+      _cfg.add(ChemCfg(name: name, toteCount: 1)..normalize());
       _picker = null;
     });
   }
@@ -51,7 +49,7 @@ class _ConfigScreenState extends State<ConfigScreen> {
 
   void _setToteCount(ChemCfg c, int delta) {
     setState(() {
-      c.toteCount = (c.toteCount + delta).clamp(0, (c.name == 'FR' ? 6 : 4));
+      c.toteCount = (c.toteCount + delta).clamp(1, 8);
       c.normalize();
     });
   }
@@ -143,7 +141,7 @@ class _ConfigScreenState extends State<ConfigScreen> {
                   icon: const Icon(Icons.add_circle_outline),
                 ),
                 const SizedBox(width: 8),
-                Text('(0–${c.name == 'FR' ? 6 : 4})'),
+                const Text('(1–8)'),
               ],
             ),
             const SizedBox(height: 8),

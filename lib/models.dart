@@ -47,7 +47,7 @@ class ToteCfg {
 
 class ChemCfg {
   String name;
-  int toteCount; // 0..4 (FR supports up to 6)
+  int toteCount; // 1..8
   List<ToteCfg> totes;
   ChemCfg({required this.name, this.toteCount = 0, List<ToteCfg>? totes})
     : totes = totes ?? <ToteCfg>[];
@@ -67,7 +67,9 @@ class ChemCfg {
   );
 
   void normalize() {
-    toteCount = toteCount.clamp(0, name == 'FR' ? 6 : 4);
+    // Universal tote limit (no chemical-specific max)
+    toteCount = toteCount.clamp(1, 8);
+
     if (totes.length < toteCount) {
       totes.addAll(
         List<ToteCfg>.generate(toteCount - totes.length, (_) => ToteCfg()),
