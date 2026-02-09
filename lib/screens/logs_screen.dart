@@ -452,6 +452,170 @@ class _LogsScreenState extends State<LogsScreen> {
     await _shareEntries(selected, subject: 'Chemvan Logs (Selected)');
   }
 
+  // -------------------- Trends (charting) --------------------
+
+  void _openTrends() {
+    final points = _buildTrendPointsFromLogs(_logs);
+    if (points.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('No chemical totals logs found to chart.'),
+        ),
+      );
+      return;
+    }
+
+    Navigator.of(
+      context,
+    ).push(MaterialPageRoute(builder: (_) => _TrendsScreen(points: points)));
+  }
+
+  List<_ChemTrendPoint> _buildTrendPointsFromLogs(List<LogEntry> logs) {
+    // _logs is newest-first (insert(0, ...)).
+    // We want oldest-left on chart, so iterate reverse (oldest -> newest).
+    final out = <_ChemTrendPoint>[];
+    for (final e in logs.reversed) {
+      if (!_isChemicalTotalsLog(e)) continue;
+      out.addAll(_parseChemicalTotalsLogForTrends(e));
+    }
+    return out;
+  }
+
+  List<_ChemTrendPoint> _parseChemicalTotalsLogForTrends(LogEntry entry) {
+    final lines = entry.body.split('\n');
+
+    String well = '-';
+    String stage = '-';
+
+    for (final line in lines) {
+      final t = line.trimRight();
+      if (t.startsWith('Well:')) {
+        final v = t.substring('Well:'.length).trim();
+        well = v.isEmpty ? '-' : v;
+      } else if (t.startsWith('Stage:')) {
+        final v = t.substring('Stage:'.length).trim();
+        stage = v.isEmpty ? '-' : v;
+      }
+      if (well != '-' && stage != '-') break;
+    }
+
+    final points = <_ChemTrendPoint>[];
+
+    String? currentChem;
+    double? sumPumped;
+    double? computerTotal;
+    final Map<String, double> ppusByPump = {};
+
+    void commitSection() {
+      if (currentChem == null) return;
+
+      // Only keep if we have at least something meaningful
+      if (sumPumped == null && computerTotal == null && ppusByPump.isEmpty) {
+        return;
+      }
+
+      double? ppuAvg;
+      if (ppusByPump.isNotEmpty) {
+        final vals = ppusByPump.values.toList();
+        ppuAvg = vals.reduce((a, b) => a + b) / vals.length;
+      }
+
+      points.add(
+        _ChemTrendPoint(
+          chemical: currentChem!,
+          timestampLabel: entry.timestamp,
+          well: well,
+          stage: stage,
+          sumPumpedL: sumPumped,
+          computerTotalL: computerTotal,
+          differenceL: (sumPumped != null && computerTotal != null)
+              ? (sumPumped! - computerTotal!)
+              : null,
+          ppuAvg: ppuAvg,
+          ppusByPump: Map<String, double>.from(ppusByPump),
+        ),
+      );
+    }
+
+    for (final rawLine in lines) {
+      final line = rawLine.trimRight();
+      final trimmedLeft = line.trimLeft();
+
+      // Section header: === CHEM ===
+      if (line.startsWith('=== ') && line.endsWith(' ===')) {
+        // commit previous section
+        commitSection();
+
+        // start new section
+        currentChem = line.substring(4, line.length - 4).trim();
+        sumPumped = null;
+        computerTotal = null;
+        ppusByPump.clear();
+        continue;
+      }
+
+      if (currentChem == null) continue;
+
+      // Σ Volume Pumped (L): X
+      if (trimmedLeft.startsWith('Σ Volume Pumped (L):')) {
+        final v = trimmedLeft.substring('Σ Volume Pumped (L):'.length).trim();
+        final d = double.tryParse(v);
+        if (d != null) sumPumped = d;
+        continue;
+      }
+
+      // Computer Total (Σ pumps) (L): X  (preferred)
+      if (trimmedLeft.startsWith('Computer Total (Σ pumps) (L):')) {
+        final v = trimmedLeft
+            .substring('Computer Total (Σ pumps) (L):'.length)
+            .trim();
+        final d = double.tryParse(v);
+        if (d != null) computerTotal = d;
+        continue;
+      }
+
+      // Computer Total (L): X  (fallback, only if Σ pumps not present)
+      if (trimmedLeft.startsWith('Computer Total (L):')) {
+        if (computerTotal == null) {
+          final v = trimmedLeft.substring('Computer Total (L):'.length).trim();
+          final d = double.tryParse(v);
+          if (d != null) computerTotal = d;
+        }
+        continue;
+      }
+
+      // Legacy PPU: "PPUs: 6000"
+      if (trimmedLeft.startsWith('PPUs:')) {
+        final v = trimmedLeft.substring('PPUs:'.length).trim();
+        final d = double.tryParse(v);
+        if (d != null) {
+          ppusByPump['all'] = d;
+        }
+        continue;
+      }
+
+      // Per-pump PPU: "PPUs — Pump 3: 6120"
+      if (trimmedLeft.startsWith('PPUs — Pump ')) {
+        final after = trimmedLeft.substring('PPUs — Pump '.length);
+        final parts = after.split(':');
+        if (parts.length >= 2) {
+          final pump = parts.first.trim(); // e.g., "3"
+          final v = parts.sublist(1).join(':').trim();
+          final d = double.tryParse(v);
+          if (d != null) ppusByPump[pump] = d;
+        }
+        continue;
+      }
+    }
+
+    // commit last section
+    commitSection();
+
+    return points;
+  }
+
+  // ----------------------------------------------------------
+
   // --- Centralized finish: makes toolbar back, Done button, AND Android back consistent ---
   void _finish() {
     // Return the current logs payload to the caller (Home) for persistence.
@@ -484,6 +648,13 @@ class _LogsScreenState extends State<LogsScreen> {
                 onPressed: _logs.isEmpty ? null : _shareAll,
                 icon: const Icon(Icons.ios_share),
               ),
+
+              IconButton(
+                tooltip: 'Trends',
+                onPressed: _logs.isEmpty ? null : _openTrends,
+                icon: const Icon(Icons.show_chart),
+              ),
+
               IconButton(
                 tooltip: 'Create log',
                 onPressed: _create,
@@ -680,5 +851,404 @@ class _LogEditScreenState extends State<LogEditScreen> {
         ),
       ),
     );
+  }
+}
+
+// -------------------- Trends UI (index-based: oldest -> newest) --------------------
+
+class _ChemTrendPoint {
+  final String chemical;
+  final String timestampLabel;
+  final String well;
+  final String stage;
+
+  final double? sumPumpedL;
+  final double? computerTotalL;
+  final double? differenceL;
+
+  final double? ppuAvg;
+  final Map<String, double> ppusByPump;
+
+  _ChemTrendPoint({
+    required this.chemical,
+    required this.timestampLabel,
+    required this.well,
+    required this.stage,
+    required this.sumPumpedL,
+    required this.computerTotalL,
+    required this.differenceL,
+    required this.ppuAvg,
+    required this.ppusByPump,
+  });
+}
+
+class _TrendsScreen extends StatefulWidget {
+  const _TrendsScreen({required this.points});
+  final List<_ChemTrendPoint> points;
+
+  @override
+  State<_TrendsScreen> createState() => _TrendsScreenState();
+}
+
+class _TrendsScreenState extends State<_TrendsScreen> {
+  late final List<String> _chemicals;
+  String? _selectedChem;
+  bool _showDifference = true;
+
+  @override
+  void initState() {
+    super.initState();
+    final set = <String>{};
+    for (final p in widget.points) {
+      set.add(p.chemical);
+    }
+    _chemicals = set.toList()..sort();
+    _selectedChem = _chemicals.isEmpty ? null : _chemicals.first;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final chem = _selectedChem;
+    final filtered = (chem == null)
+        ? const <_ChemTrendPoint>[]
+        : widget.points.where((p) => p.chemical == chem).toList();
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Trends')),
+      body: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+        child: Column(
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: DropdownButtonFormField<String>(
+                    value: _selectedChem,
+                    decoration: const InputDecoration(
+                      labelText: 'Chemical',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    items: _chemicals
+                        .map((c) => DropdownMenuItem(value: c, child: Text(c)))
+                        .toList(),
+                    onChanged: (v) => setState(() => _selectedChem = v),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilterChip(
+                  label: const Text('Δ line'),
+                  selected: _showDifference,
+                  onSelected: (v) => setState(() => _showDifference = v),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Expanded(
+              child: filtered.isEmpty
+                  ? const Center(
+                      child: Text(
+                        'No chemical totals logs found for this chemical.',
+                      ),
+                    )
+                  : ListView(
+                      children: [
+                        _ChartCard(
+                          title: 'Straps Σ vs Computer Total (L)',
+                          child: SizedBox(
+                            height: 220,
+                            child: _VolumeChart(
+                              points: filtered,
+                              showDifference: _showDifference,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        _ChartCard(
+                          title: 'PPU Trend (avg)',
+                          child: SizedBox(
+                            height: 180,
+                            child: _PpuChart(points: filtered),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        _ChartCard(
+                          title: 'Latest snapshot (quick read)',
+                          child: _LatestSummary(points: filtered),
+                        ),
+                      ],
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ChartCard extends StatelessWidget {
+  const _ChartCard({required this.title, required this.child});
+  final String title;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+            const SizedBox(height: 10),
+            child,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _LatestSummary extends StatelessWidget {
+  const _LatestSummary({required this.points});
+  final List<_ChemTrendPoint> points;
+
+  @override
+  Widget build(BuildContext context) {
+    final last = points.isEmpty ? null : points.last;
+    if (last == null) return const Text('—');
+
+    String fmt(double? v) => v == null ? '-' : v.toStringAsFixed(0);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Well: ${last.well}   |   Stage: ${last.stage}'),
+        const SizedBox(height: 6),
+        Text('Σ Pumped (L): ${fmt(last.sumPumpedL)}'),
+        Text('Computer Total (L): ${fmt(last.computerTotalL)}'),
+        Text('Δ (Σ − Computer) (L): ${fmt(last.differenceL)}'),
+        const SizedBox(height: 6),
+        Text(
+          'PPU avg: ${last.ppuAvg == null ? '-' : last.ppuAvg!.toStringAsFixed(0)}',
+        ),
+      ],
+    );
+  }
+}
+
+class _VolumeChart extends StatelessWidget {
+  const _VolumeChart({required this.points, required this.showDifference});
+  final List<_ChemTrendPoint> points;
+  final bool showDifference;
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      painter: _LineChartPainter(
+        series: [
+          _Series(
+            label: 'Σ Pumped',
+            values: points.map((p) => p.sumPumpedL).toList(),
+          ),
+          _Series(
+            label: 'Computer',
+            values: points.map((p) => p.computerTotalL).toList(),
+          ),
+          if (showDifference)
+            _Series(
+              label: 'Δ',
+              values: points.map((p) => p.differenceL).toList(),
+              dashed: true,
+            ),
+        ],
+      ),
+      child: const SizedBox.expand(),
+    );
+  }
+}
+
+class _PpuChart extends StatelessWidget {
+  const _PpuChart({required this.points});
+  final List<_ChemTrendPoint> points;
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      painter: _LineChartPainter(
+        series: [
+          _Series(
+            label: 'PPU avg',
+            values: points.map((p) => p.ppuAvg).toList(),
+          ),
+        ],
+      ),
+      child: const SizedBox.expand(),
+    );
+  }
+}
+
+class _Series {
+  final String label;
+  final List<double?> values;
+  final bool dashed;
+
+  _Series({required this.label, required this.values, this.dashed = false});
+}
+
+/// Minimal dependency-free line chart.
+/// X-axis is index-based (oldest -> newest).
+class _LineChartPainter extends CustomPainter {
+  _LineChartPainter({required this.series});
+
+  final List<_Series> series;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final padL = 36.0;
+    final padR = 10.0;
+    final padT = 10.0;
+    final padB = 22.0;
+
+    final plot = Rect.fromLTWH(
+      padL,
+      padT,
+      (size.width - padL - padR).clamp(1, double.infinity),
+      (size.height - padT - padB).clamp(1, double.infinity),
+    );
+
+    // Gather all values for scaling
+    final all = <double>[];
+    int maxLen = 0;
+    for (final s in series) {
+      if (s.values.length > maxLen) maxLen = s.values.length;
+      for (final v in s.values) {
+        if (v != null && v.isFinite) all.add(v);
+      }
+    }
+
+    // Axes
+    final axis = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1;
+    canvas.drawLine(
+      Offset(plot.left, plot.top),
+      Offset(plot.left, plot.bottom),
+      axis,
+    );
+    canvas.drawLine(
+      Offset(plot.left, plot.bottom),
+      Offset(plot.right, plot.bottom),
+      axis,
+    );
+
+    if (all.isEmpty || maxLen <= 1) {
+      final tp = _tp('Not enough data to chart', 12);
+      tp.layout(maxWidth: plot.width);
+      tp.paint(canvas, Offset(plot.left + 8, plot.top + 8));
+      return;
+    }
+
+    double minY = all.reduce((a, b) => a < b ? a : b);
+    double maxY = all.reduce((a, b) => a > b ? a : b);
+    if (minY == maxY) {
+      minY -= 1;
+      maxY += 1;
+    }
+
+    double yToPx(double y) {
+      final t = (y - minY) / (maxY - minY);
+      return plot.bottom - t * plot.height;
+    }
+
+    double xToPx(int i) {
+      final t = i / (maxLen - 1);
+      return plot.left + t * plot.width;
+    }
+
+    // Y labels: min/max
+    final tpMax = _tp(maxY.toStringAsFixed(0), 10);
+    tpMax.layout();
+    tpMax.paint(canvas, Offset(2, plot.top - 2));
+
+    final tpMin = _tp(minY.toStringAsFixed(0), 10);
+    tpMin.layout();
+    tpMin.paint(canvas, Offset(2, plot.bottom - tpMin.height));
+
+    // Draw series
+    for (final s in series) {
+      final paint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2;
+
+      final path = Path();
+      bool started = false;
+
+      for (int i = 0; i < s.values.length; i++) {
+        final v = s.values[i];
+        if (v == null || !v.isFinite) continue;
+
+        final x = xToPx(i);
+        final y = yToPx(v);
+
+        if (!started) {
+          path.moveTo(x, y);
+          started = true;
+        } else {
+          path.lineTo(x, y);
+        }
+      }
+
+      if (!started) continue;
+
+      if (!s.dashed) {
+        canvas.drawPath(path, paint);
+      } else {
+        _drawDashedPath(canvas, path, paint, dash: 6, gap: 4);
+      }
+    }
+
+    // Legend
+    final legend = series.map((s) => s.label).join('   ');
+    final tpLegend = _tp(legend, 10);
+    tpLegend.layout(maxWidth: plot.width);
+    tpLegend.paint(canvas, Offset(plot.left, plot.bottom + 4));
+  }
+
+  TextPainter _tp(String text, double size) {
+    return TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(fontSize: size),
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+      ellipsis: '…',
+    );
+  }
+
+  void _drawDashedPath(
+    Canvas canvas,
+    Path path,
+    Paint paint, {
+    required double dash,
+    required double gap,
+  }) {
+    final metrics = path.computeMetrics().toList();
+    for (final m in metrics) {
+      double dist = 0;
+      while (dist < m.length) {
+        final len = (dist + dash <= m.length) ? dash : (m.length - dist);
+        final seg = m.extractPath(dist, dist + len);
+        canvas.drawPath(seg, paint);
+        dist += dash + gap;
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _LineChartPainter oldDelegate) {
+    // Painter is cheap; simple repaint condition
+    return true;
   }
 }
