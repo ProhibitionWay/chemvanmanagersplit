@@ -899,7 +899,10 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     final volStart = <int, Decimal>{};
     final volEnd = <int, Decimal>{};
     for (int i = 0; i < chem.toteCount; i++) {
-      volStart[i] = volFromStrap(D(ctrls.toteStart[i].text));
+      volStart[i] = (ctrls.toteStart[i].text.trim().isEmpty)
+          ? Decimal.zero
+          : volFromStrap(D(ctrls.toteStart[i].text));
+
       volEnd[i] = (ctrls.toteEnd[i].text.trim().isEmpty)
           ? Decimal.zero
           : volFromStrap(D(ctrls.toteEnd[i].text));
